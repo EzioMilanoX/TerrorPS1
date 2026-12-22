@@ -21,6 +21,11 @@
   escondido, mentiras, pilhas, fotos e recados. Para medir antes de calibrar.
 - **Opções de vídeo e som** no menu (`opcoes.py`, `opcoes.json` ao lado do progresso): brilho,
   volume, mouse, fita VHS, tremor (0 desliga também o tremor dos vértices) e tela cheia.
+- **Aviso quando o OpenGL falha.** Se a placa ou o driver não abre o OpenGL 3.3, uma caixa de
+  mensagem diz o que houve e o que tentar (driver, placa dedicada, fora de VM/área remota), com o
+  erro no fim, e o jogo sai com código 1. Antes o `.exe` (sem console) fechava calado. Só erro de
+  vídeo vira aviso (`aviso_video.falha_de_video`: ModernGL faltando, erro da ModernGL ou erro do
+  SDL falando de GL/contexto); qualquer outro erro sobe como antes.
 
 ## 0.4.0 (2026-11-26)
 

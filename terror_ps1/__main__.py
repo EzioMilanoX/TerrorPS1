@@ -24,6 +24,7 @@ from pathlib import Path
 from ouroboros.bootstrap.engine_config import EngineConfig
 
 import terror_ps1
+from terror_ps1 import aviso_video
 from terror_ps1 import registro as registro_mod
 from terror_ps1.cena import TerrorScene
 from terror_ps1.composition import build_game
@@ -48,7 +49,15 @@ def main() -> int:
     except Exception:  # noqa: BLE001 -- sem icone o jogo roda igual
         pass
     registro = registro_mod.abrir()  # o registro por noite (sessao.jsonl, ao lado do progresso)
-    game_loop = build_game(carregar_config(), registro)
+    try:
+        game_loop = build_game(carregar_config(), registro)
+    except Exception as exc:
+        registro.close()
+        if not aviso_video.falha_de_video(exc):
+            raise
+        # sem OpenGL 3.3 o .exe (sem console) fechava calado: agora diz o que houve
+        aviso_video.mostrar(aviso_video.mensagem(exc))
+        return 1
     try:  # grilos, passos, respiracao e coracao tocam juntos: mais canais que os 8 de fabrica
         import pygame
 

@@ -33,6 +33,9 @@ do M21) e saiu para repo próprio na v0.1.0 (2026-11-11).
 - Rodar: `python -m terror_ps1`. Testes: `pytest`. Lint: `ruff check .`.
 - Executável: `python -m PyInstaller terror_ps1.spec` (onedir; o onefile é barrado pelo
   Controle Inteligente de Aplicativos).
+- Sem OpenGL 3.3: `__main__` pega a exceção de `build_game` e, se `aviso_video.falha_de_video`
+  disser que é vídeo, mostra `aviso_video.mostrar` (caixa do SDL; no Windows, a da API se o SDL
+  falhar) e sai com 1. Erro que não é de vídeo continua subindo.
 
 ## Regras de design
 - O vulto anda só no escuro (fora do feixe); o som é a pista justa (galho do lado dele).

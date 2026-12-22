@@ -58,7 +58,7 @@ Quer saber tudo antes de entrar? Leia o [diário de quem sobreviveu](docs/diario
 
 O jogo abre num menu: **Continuar** retoma a campanha na noite em que você parou (o progresso fica salvo em `%APPDATA%\TerrorPS1`), **Nova campanha** começa da primeira noite, **Opções** acerta brilho, volume, mouse, a força da fita VHS e do tremor (para quem passa mal) e a tela cheia. Na noite, ESC volta ao menu (quase sempre).
 
-Baixe o `TerrorPS1-windows.zip` da página de [Releases](https://github.com/EzioMilanoX/TerrorPS1/releases), extraia e abra `TerrorPS1/TerrorPS1.exe`. Precisa de uma placa de vídeo com OpenGL 3.3 (qualquer integrada recente serve).
+Baixe o `TerrorPS1-windows.zip` da página de [Releases](https://github.com/EzioMilanoX/TerrorPS1/releases), extraia e abra `TerrorPS1/TerrorPS1.exe`. Precisa de uma placa de vídeo com OpenGL 3.3 (qualquer integrada recente serve). Se a placa ou o driver não abrir o OpenGL, o jogo mostra uma mensagem dizendo isso (e o que tentar) em vez de fechar sozinho.
 
 | Tecla | Ação |
 |---|---|
@@ -107,6 +107,7 @@ terror_ps1/
   malhas.py      os modelos do jogo (torii, lanterna, pinheiro, o vulto) com os construtores de malha da engine
   cena.py        a cena: render 3D (IRenderer3D da engine), HUD e som
   sons.py        os sons, sintetizados na primeira vez
+  aviso_video.py a mensagem quando o OpenGL 3.3 não abre (placa ou driver)
   data/          config, controles e ícone
 tests/
 ```
