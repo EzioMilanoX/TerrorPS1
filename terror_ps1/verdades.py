@@ -52,6 +52,25 @@ VERDADES: dict[str, tuple[str, ...]] = {
 }
 ULTIMA = 5  # na quinta morte, a verdade inteira
 
+# Os recados em tinta UV que so a foto mostra (a camera revela o que a floresta esconde). As frases
+# sao as da tinta UV do diario (tools/gerar_diario.py, `UV`): a pista do oitavo e das verdades, sem
+# tecla nova. bioma -> ((onde, texto), ...); onde = um marco do mapa ou "altar" (o altar do oitavo).
+# Os lugares sao um chute: perto das rotas, 2 ou 3 por noite.
+RECADOS: dict[str, tuple[tuple[str, str], ...]] = {
+    "floresta": (("altar", "o oitavo e o meu"), ("jizo", "ele tambem procura alguem"),
+                 ("cabana", "voce ja veio antes.")),
+    "arrozal": (("altar", "o oitavo e o meu"), ("tumulo", "ele era bom. antes."), ("ponte", "a agua guarda o som")),
+    "aldeia": (("altar", "o oitavo e o meu"), ("casa_mori", "eu nunca chorei. nunca."),
+               ("praca", "a quinta pessoa sou eu")),
+    "bambuzal": (("altar", "o oitavo e o meu"), ("cabana", "o cortador sou eu"),
+                 ("tumulo", "ele lambe devagar. sem pressa.")),
+    "cemiterio": (("altar", "o oitavo e o meu"), ("mori", "o quinto nome e o seu"),
+                  ("ossuario", "ela me carregou no colo. antes.")),
+    "escola": (("altar", "o oitavo e o meu"), ("sala", "a carteira que falta e a minha"),
+               ("enfermaria", "ela nao sou eu")),
+    "torii": (("altar", "o setimo e o seu"), ("clareira", "um. dois. tres. ainda to contando.")),
+}
+
 
 def verdade(quem: str, mortes: int) -> str:
     """A frase da `mortes`-esima vez que `quem` te pegou (depois da quinta, sempre a quinta)."""

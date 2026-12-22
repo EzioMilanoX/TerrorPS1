@@ -19,6 +19,7 @@ from pathlib import Path
 
 import numpy as np
 from ouroboros.bootstrap.scene import IScene
+from ouroboros.bootstrap.session_log import SessionLog
 from ouroboros.core.world import World
 from ouroboros.interfaces.audio_engine import IAudioEngine
 from ouroboros.interfaces.input_provider import IInputProvider
@@ -33,6 +34,7 @@ from ouroboros.interfaces.renderer3d import (
 )
 
 from terror_ps1 import aldeia, arrozal, bambuzal, cemiterio, escola, malhas, mapa, progresso, regras, rio, sons, torii, verdades
+from terror_ps1 import opcoes as opcoes_mod
 from terror_ps1.malhas import altura_terra
 
 NEVOA = (17 / 255, 18 / 255, 25 / 255)  # cinza-azulado: os troncos escuros recortam contra ela
@@ -68,6 +70,14 @@ NOME_NA_RODA = {"vulto": "ele", "cego": "o Cego", "imitadora": "a falsa", "farej
 SOM_NA_RODA = {"vulto": "galho", "cego": "cego_passo", "imitadora": "choro", "farejador": "farejar",
                "fantoche": "gemido", "pequena": "estalos"}
 TINTA = (40, 34, 42, 255)
+UV, UV_HALO = (198, 255, 122, 255), (168, 110, 255, 200)  # a tinta ultravioleta: as cores do diario em HTML
+VOLUME_ABAFADO = 0.8  # a versao abafada ja perdeu o agudo (e o volume dele); um pouco mais baixa ainda
+ZUMBIDO = 0.45  # o volume do zumbido de fundo (antes das opcoes)
+# os sinais da imagem, um por regra (sem entregar onde ninguem esta escondido)
+FITA_IMITADORA = 0.45  # a faixa da fita sobe: ela esta perto e voce de costas (ela corre)
+SACODE_DURA = 0.6  # a luz pegou as costas do Fantoche: a imagem sacode por tanto tempo
+SACODE_FORCA = 0.035  # metros (a camera)
+SACODE_FITA = 0.5
 CAIXA_POEIRA = np.array([7.0, 3.0, 7.0])
 
 
@@ -98,10 +108,14 @@ def _centro(r: IRenderer, x: float, y: float, texto: str, tam: int, cor) -> None
 class TerrorScene(IScene):
     def __init__(self, entrada: IInputProvider, renderer: IRenderer, audio: IAudioEngine | None = None,
                  ao_sair: Callable[[], None] | None = None, pasta_sons: Path | None = None,
-                 estado: regras.Estado | None = None, modo: str = "campanha") -> None:
+                 estado: regras.Estado | None = None, modo: str = "campanha",
+                 opcoes: opcoes_mod.Opcoes | None = None, registro: SessionLog | None = None) -> None:
         """`estado`: a noite a jogar (o menu monta); `modo`: "campanha" (a seguinte vem depois,
         e o progresso fica salvo) ou "livre" (uma noite solta, do modo desenvolvedor: no fim,
-        volta ao menu). `ao_sair`: ESC -- volta ao menu."""
+        volta ao menu). `ao_sair`: ESC -- volta ao menu. `opcoes`: brilho, volume, mouse, fita e
+        tremor (as do menu). `registro`: o registro por noite (`terror_ps1.registro`); None, nada."""
+        self.opcoes = opcoes or opcoes_mod.Opcoes()
+        self.registro = registro
         self.entrada = entrada
         self.renderer = renderer
         self.audio = audio
@@ -171,7 +185,10 @@ class TerrorScene(IScene):
         self._grilos = 0.0
         self._bicho = 4.0
         self._rng = random.Random(3)
-        self._tela_cheia = False
+        self._tela_cheia = self.opcoes.tela_cheia
+        self._sacode_t = -99.0  # quando a luz pegou as costas do Fantoche
+        self._noite_t0, self._registrada = 0.0, False
+        self._registrar_inicio()
         self._venceu_em = 0.0
         self._levou = False  # levou o oitavo em alguma noite (a campanha): o final falso
         entrada.set_mouse_captured(True)
@@ -180,7 +197,7 @@ class TerrorScene(IScene):
             for nome, caminho in self._sons.items():
                 audio.load_sound(nome, str(caminho))
             audio.load_track("zumbido", str(self._sons["zumbido"]))
-            audio.set_track_volume(0.45)
+            audio.set_track_volume(ZUMBIDO * self.opcoes.volume)
             audio.play_track("zumbido", loop=True)
 
     def _y(self, x: float, z: float) -> float:
@@ -208,8 +225,26 @@ class TerrorScene(IScene):
         self._malhas.append(malha_id)
         return malha_id
 
+    def _registrar_inicio(self) -> None:
+        s = self.estado
+        self._noite_t0, self._registrada = s.tempo, False
+        if self.registro is not None:
+            self.registro.event("noite_inicio", noite=s.noite_n, bioma=self.mapa.bioma, espelho=s.espelho, modo=self.modo)
+
+    def registrar_fim(self, como: str) -> None:
+        """`noite_fim` (uma vez por noite) com a duracao em tempo de jogo e o `regras.resumo`;
+        grava na hora. `como`: "venceu", "saiu" (ESC) ou "fechou" (fechou o jogo no meio)."""
+        if self.registro is None or self._registrada:
+            return
+        s = self.estado
+        self._registrada = True
+        self.registro.event("noite_fim", como=como, fim=s.fim, duracao=round(s.tempo - self._noite_t0, 1),
+                            **regras.resumo(s))
+        self.registro.flush()
+
     def liberar(self) -> None:
         """Saindo para o menu: tira as malhas da placa de video, para o zumbido e solta o mouse."""
+        self.registrar_fim("saiu")
         for malha_id in self._malhas:
             self.r3d.remover_malha(malha_id)
         self._malhas.clear()
@@ -230,6 +265,23 @@ class TerrorScene(IScene):
         """O lado do som: na noite espelhada, a esquerda e a direita trocam junto com a imagem."""
         return -v if self.estado.espelho else v
 
+    def _tocar(self, nome: str, volume: float, pan: float | None = None, abafar: bool = False) -> None:
+        """Toca um som com o volume das opcoes. `pan`: None = sem lado. Abafado (ou voce submerso):
+        a versao abafada, se houver."""
+        if abafar or self.estado.escondido == "submerso":
+            if nome in sons.ABAFAVEIS:
+                nome, volume = nome + sons.ABAFADO, volume * VOLUME_ABAFADO
+        volume = min(1.0, volume) * self.opcoes.volume
+        if pan is None:
+            self.audio.play_one_shot(nome, volume)
+        else:
+            self.audio.play_spatial(nome, volume, pan)
+
+    def _de(self, nome: str, volume: float, x: float, z: float) -> None:
+        """Um som que vem de (x, z): do lado dele, e abafado se ha tronco ou parede no meio."""
+        s = self.estado
+        self._tocar(nome, volume, self._lado(regras.lado_de(s, x, z)), regras.abafado(s, x, z))
+
     def _poeira(self):
         s = self.estado
         centro = np.array([s.x, regras.ALTURA_OLHOS, s.z])
@@ -249,8 +301,12 @@ class TerrorScene(IScene):
                 self.ao_sair()
                 return
         if e.is_action_pressed("tela_cheia"):
-            self._tela_cheia = not self._tela_cheia
+            self._tela_cheia = self.opcoes.tela_cheia = not self._tela_cheia
             self.renderer.set_fullscreen(self._tela_cheia)
+            try:
+                opcoes_mod.salvar(self.opcoes)
+            except OSError:
+                pass
 
         def eixo(mais, menos):
             return float(e.is_action_held(mais)) - float(e.is_action_held(menos))
@@ -263,6 +319,7 @@ class TerrorScene(IScene):
             # self._diario = not self._diario
         espelho = -1.0 if s.espelho else 1.0  # na noite espelhada, os comandos de lado trocam junto com a imagem
         dx, dy = e.get_mouse_delta()
+        dx, dy = dx * self.opcoes.mouse, dy * self.opcoes.mouse
         if self._diario:  # lendo, voce para -- ele nao
             if s.paginas:
                 passo = int(e.is_action_pressed("tras")) - int(e.is_action_pressed("frente"))
@@ -288,6 +345,9 @@ class TerrorScene(IScene):
             except OSError:
                 self._mortes += 1
             self._verdade = verdades.verdade(s.quem_pegou, self._mortes)
+            if self.registro is not None:  # a morte grava na hora
+                self.registro.critical("morte", noite=s.noite_n, bioma=self.mapa.bioma, quem=s.quem_pegou,
+                                       x=round(s.x, 1), z=round(s.z, 1), tempo_noite=round(s.relogio_noite, 1))
         if "fantoche_acorda" in s.eventos:
             self._acordou_t = s.tempo
             if self.modo == "campanha" and not self._trancada:  # daqui ate o amanhecer, nao ha saida
@@ -298,6 +358,8 @@ class TerrorScene(IScene):
                     pass
         if "pagina" in s.eventos:
             self._pagina_vista = len(s.paginas) - 1
+        if "fantoche_cai" in s.eventos:  # a luz pegou a coisa nas costas dela: a imagem sacode
+            self._sacode_t = s.tempo
         if s.venceu and not self._venceu_em:
             self._venceu_em = s.tempo
             self._concluiu()
@@ -307,6 +369,9 @@ class TerrorScene(IScene):
                 self.ao_sair()
                 return
             regras.proxima_noite(s, secreta=self.mapa.tem_roda and not self._levou)  # depois do torii: o rio
+            if s.mapa is not self.mapa:
+                self._trocar_de_mapa()
+            self._registrar_inicio()  # a noite seguinte (o fim desta ja foi gravado em `_concluiu`)
         if s.mapa is not self.mapa:
             self._trocar_de_mapa()
         if not s.venceu:
@@ -379,6 +444,7 @@ class TerrorScene(IScene):
         s = self.estado
         self._trancada = False
         self._levou = s.fim == "floresta"
+        self.registrar_fim("venceu")
         try:
             progresso.destrancar()
             progresso.marcar_concluida(s.mapa.bioma, s.espelho)
@@ -403,102 +469,106 @@ class TerrorScene(IScene):
         dist = s.dist_vulto()
         for ev in s.eventos:
             if ev == "passo_agua":
-                a.play_one_shot("agua", (0.6 if s.correndo else 0.25 if s.agachado else 0.4) + 0.1 * self._rng.random())
+                self._tocar("agua", (0.6 if s.correndo else 0.25 if s.agachado else 0.4) + 0.1 * self._rng.random())
             elif ev == "afundou":
-                a.play_one_shot("agua", 0.7)
+                self._tocar("agua", 0.7)
             elif ev == "cego_passo" and s.cego is not None:  # os passos dele: pesados, na agua, do lado dele
                 d = s.dist_cego()
                 vol = min(1.0, 4.0 / max(d, 1.0)) * (1.3 if s.cego_correndo else 1.0)
-                a.play_spatial("cego_passo", min(1.0, vol), self._lado(regras.lado_de(s, *s.cego)))
+                self._de("cego_passo", min(1.0, vol), *s.cego)
             elif ev == "cego_ouviu" and s.cego is not None:
-                a.play_spatial("gemido", min(1.0, 6.0 / max(s.dist_cego(), 1.0)), self._lado(regras.lado_de(s, *s.cego)))
+                self._de("gemido", min(1.0, 6.0 / max(s.dist_cego(), 1.0)), *s.cego)
             elif ev == "imitadora" and s.imitadora is not None:  # ela chora, parada, do lado em que esta
                 d = s.dist_imitadora()
-                a.play_spatial("choro", min(0.8, 4.0 / max(d, 1.0)), self._lado(regras.lado_de(s, *s.imitadora[:2])))
+                self._de("choro", min(0.8, 4.0 / max(d, 1.0)), *s.imitadora[:2])
             elif ev == "imitadora_corre" and s.imitadora is not None and s.tempo - self._passos_imita > 0.3:
                 self._passos_imita = s.tempo  # os passinhos dela, rapidos, atras de voce
                 d = s.dist_imitadora()
-                a.play_spatial("passinhos", min(1.0, 5.0 / max(d, 1.0)), self._lado(regras.lado_de(s, *s.imitadora[:2])))
+                self._de("passinhos", min(1.0, 5.0 / max(d, 1.0)), *s.imitadora[:2])
             elif ev == "corte":
-                a.play_one_shot("corte", 0.8)
+                self._tocar("corte", 0.8)
             elif ev == "fareja" and s.farejador is not None:  # ele farejando: do lado dele, mais alto perto
                 d = s.dist_farejador()
-                a.play_spatial("farejar", min(1.0, 5.0 / max(d, 1.0)), self._lado(regras.lado_de(s, *s.farejador)))
+                self._de("farejar", min(1.0, 5.0 / max(d, 1.0)), *s.farejador)
             elif ev == "passo":
                 base = 0.5 if s.correndo else 0.1 if s.agachado else 0.28
-                a.play_one_shot("passo", base + 0.1 * self._rng.random())
+                self._tocar("passo", base + 0.1 * self._rng.random())
             elif ev == "tilinta":
-                a.play_one_shot("tilintar", (0.08 if s.agachado else 0.16) + 0.03 * s.carregando)
+                self._tocar("tilintar", (0.08 if s.agachado else 0.16) + 0.03 * s.carregando)
             elif ev == "graveto":
-                a.play_one_shot("graveto", 0.9)
+                self._tocar("graveto", 0.9)
             elif ev == "respira":
-                a.play_one_shot("respiracao", 0.15 + 0.35 * s.folego)
+                self._tocar("respiracao", 0.15 + 0.35 * s.folego)
             elif ev == "arfou":
-                a.play_one_shot("arfar", 0.9)
+                self._tocar("arfar", 0.9)
             elif ev == "clique":
-                a.play_one_shot("clique", 0.5)
+                self._tocar("clique", 0.5)
             elif ev == "vulto":  # a pista justa: o som vem do lado em que ele esta (a chuva abafa)
-                a.play_spatial("galho", min(1.0, 2.5 / max(dist, 1.0)) * (1 - 0.7 * s.chuva),
-                               self._lado(regras.lado_do_vulto(s)))
+                self._de("galho", min(1.0, 2.5 / max(dist, 1.0)) * (1 - 0.7 * s.chuva),
+                         *s.vulto)
             elif ev == "sino_falso":  # ele imita o guizo: do lado dele, igualzinho ao de verdade
-                a.play_spatial("sino", min(0.8, 2.0 / max(dist * 0.6, 1.0)), self._lado(regras.lado_do_vulto(s)))
+                self._de("sino", min(0.8, 2.0 / max(dist * 0.6, 1.0)), *s.vulto)
             elif ev == "foto":
-                a.play_one_shot("foto", 0.8)
+                self._tocar("foto", 0.8)
+            elif ev == "recado":  # a foto pegou a tinta UV: um tilintar baixo
+                self._tocar("tilintar", 0.25)
             elif ev == "sem_filme":
-                a.play_one_shot("clique", 0.3)
+                self._tocar("clique", 0.3)
             elif ev in ("escondeu", "saiu"):
-                a.play_one_shot("esconder", 0.5)
+                self._tocar("esconder", 0.5)
             elif ev == "pagina":
-                a.play_one_shot("esconder", 0.3)
+                self._tocar("esconder", 0.3)
             elif ev == "ayame" and s.ayame is not None:
                 d = math.hypot(s.ayame[0] - s.x, s.ayame[1] - s.z)
-                a.play_spatial("passinhos", min(0.6, 3.0 / max(d, 1.0)), self._lado(regras.lado_de(s, *s.ayame[:2])))
+                self._de("passinhos", min(0.6, 3.0 / max(d, 1.0)), *s.ayame[:2])
+            elif ev == "pequena_na_luz":  # a luz entrou nela: o estalo agudo (agora ela corre)
+                self._tocar("estalo_agudo", 0.7)
             elif ev == "pequena_anda" and s.pequena is not None:
                 d = math.hypot(s.pequena[0] - s.x, s.pequena[1] - s.z)
-                a.play_spatial("estalos", min(1.0, 3.0 / max(d, 1.0)), self._lado(regras.lado_de(s, *s.pequena)))
+                self._de("estalos", min(1.0, 3.0 / max(d, 1.0)), *s.pequena)
             elif ev == "roda_canta":
-                a.play_one_shot("roda", 0.8)
+                self._tocar("roda", 0.8)
             elif ev == "roda_som" and s.roda_quem:
-                a.play_spatial(SOM_NA_RODA[s.roda_quem], 0.9, self._lado(regras.lado_de(s, *regras.atras_na_roda(s))))
+                self._de(SOM_NA_RODA[s.roda_quem], 0.9, *regras.atras_na_roda(s))
             elif ev == "roda_acertou":
-                a.play_one_shot("chiado", 0.4)
+                self._tocar("chiado", 0.4)
             elif ev in ("oitavo", "levou_oitavo"):
-                a.play_one_shot("sino", 0.7)
+                self._tocar("sino", 0.7)
             elif ev == "pisca":
-                a.play_one_shot("chiado", 0.5)
+                self._tocar("chiado", 0.5)
             elif ev == "sinalizador":
-                a.play_one_shot("sinalizador", 0.7)
+                self._tocar("sinalizador", 0.7)
             elif ev == "pegou":
-                a.play_one_shot("pegou", 0.9)
+                self._tocar("pegou", 0.9)
             elif ev in ("fantoche_acorda", "fantoche_levanta"):  # os ossos estalando, levantando ela
-                a.play_spatial("estalos", 1.0 if ev == "fantoche_acorda" else min(1.0, 6.0 / max(s.dist_fantoche(), 1.0)),
-                               self._lado(regras.lado_de(s, *s.fantoche[:2])))
+                self._de("estalos", 1.0 if ev == "fantoche_acorda" else min(1.0, 6.0 / max(s.dist_fantoche(), 1.0)),
+                         *s.fantoche[:2])
             elif ev == "fantoche_passo" and s.fantoche is not None:
-                a.play_spatial("estalos", min(0.7, 3.0 / max(s.dist_fantoche(), 1.0)),
-                               self._lado(regras.lado_de(s, *s.fantoche[:2])))
+                self._de("estalos", min(0.7, 3.0 / max(s.dist_fantoche(), 1.0)),
+                         *s.fantoche[:2])
             elif ev == "fantoche_cai":
-                a.play_spatial("gemido", min(1.0, 6.0 / max(s.dist_fantoche(), 1.0)),
-                               self._lado(regras.lado_de(s, *s.fantoche[:2])))
+                self._de("gemido", min(1.0, 6.0 / max(s.dist_fantoche(), 1.0)),
+                         *s.fantoche[:2])
             elif ev == "agarrou":
-                a.play_one_shot("pegou", 0.6)
+                self._tocar("pegou", 0.6)
             elif ev == "chute":
-                a.play_one_shot("forca", 0.7)
+                self._tocar("forca", 0.7)
             elif ev == "soltou":
-                a.play_one_shot("estalos", 1.0)
+                self._tocar("estalos", 1.0)
             elif ev in ("amuleto", "pilha", "depositou"):
-                a.play_one_shot("coleta", 0.6)
+                self._tocar("coleta", 0.6)
             elif ev == "armadilha":
-                a.play_one_shot("armadilha", 1.0)
+                self._tocar("armadilha", 1.0)
             elif ev == "forca":
-                a.play_one_shot("forca", 0.4)
+                self._tocar("forca", 0.4)
             elif ev == "venceu":
-                a.play_one_shot("amanhecer" if s.fim in ("amanhecer", "achou") else "passinhos", 0.8)
+                self._tocar("amanhecer" if s.fim in ("amanhecer", "achou") else "passinhos", 0.8)
             elif ev in ("ayame_cantarola", "ayame_corre"):
                 ax, az = regras.ayame_escondida(s) or (s.x, s.z)
                 d = math.hypot(ax - s.x, az - s.z)
-                a.play_spatial("roda" if ev == "ayame_cantarola" else "passinhos",
-                               min(0.6, 4.0 / max(d, 1.0)) * (0.6 if ev == "ayame_cantarola" else 1.0),
-                               self._lado(regras.lado_de(s, ax, az)))
+                self._de("roda" if ev == "ayame_cantarola" else "passinhos",
+                         min(0.6, 4.0 / max(d, 1.0)) * (0.6 if ev == "ayame_cantarola" else 1.0),
+                         ax, az)
         vivo = not s.venceu and s.pego <= 0
         seco = s.chuva < 0.3  # na chuva os bichos se calam -- e a pista do silencio some
         self._grilos -= dt
@@ -506,30 +576,30 @@ class TerrorScene(IScene):
             arrozais = self.mapa.bioma == "arrozal"
             self._grilos += 2.0 if arrozais else 1.0
             if not s.quieta and vivo and seco:
-                a.play_one_shot("sapos" if arrozais else "grilos", 0.3 if arrozais else 0.22)
+                self._tocar("sapos" if arrozais else "grilos", 0.3 if arrozais else 0.22)
         self._som_chuva -= dt
         if self._som_chuva <= 0:
             self._som_chuva += 1.8
             if s.chuva > 0.05:
-                a.play_one_shot("chuva", 0.55 * s.chuva)
+                self._tocar("chuva", 0.55 * s.chuva)
         self._bicho -= dt
         if self._bicho <= 0:
             self._bicho = self._rng.uniform(5.0, 14.0)
             if not s.quieta and vivo and seco:
                 bicho = self._rng.choice(("sapo", "sapo", "coruja"))
-                a.play_spatial(bicho, self._rng.uniform(0.12, 0.3), self._rng.uniform(-1, 1))
+                self._tocar(bicho, self._rng.uniform(0.12, 0.3), self._rng.uniform(-1, 1))
         self._sino -= dt
         alvo = regras.amuleto_mais_perto(s)
         if alvo is not None and self._sino <= 0:  # o guizo do amuleto mais perto: de que lado ele esta
             self._sino = INTERVALO_SINO
             d = math.hypot(s.x - alvo[0], s.z - alvo[1])
             if d < ALCANCE_GUIZO:
-                a.play_spatial("sino", min(0.8, 2.0 / max(d, 1.0)), self._lado(regras.lado_de(s, alvo[0], alvo[1])))
+                self._de("sino", min(0.8, 2.0 / max(d, 1.0)), alvo[0], alvo[1])
         intervalo = regras.batimento(s)
         self._coracao -= dt
         if intervalo and self._coracao <= 0 and s.pego <= 0 and not s.venceu:
             self._coracao = intervalo
-            a.play_one_shot("batida", min(1.0, 0.25 + (9.0 - dist) / 9.0 + (0.25 if s.segurando else 0.0)))
+            self._tocar("batida", min(1.0, 0.25 + (9.0 - dist) / 9.0 + (0.25 if s.segurando else 0.0)))
 
     # ------------------------------------------------------------ desenho
     def render(self, world: World, renderer: IRenderer) -> None:
@@ -544,25 +614,34 @@ class TerrorScene(IScene):
             dia = 0.0  # quem levou o oitavo nao ve o amanhecer
         rosto = s.pego > regras.PEGO_DURA - 1.3 and s.quem_pegou == "vulto"  # os primeiros 1,3 s: o rosto dele
         foto = self._foto_pendente  # o quadro da foto: sem neblina, e com o que a floresta esconde
+        op = self.opcoes
+        sacode = max(0.0, 1.0 - (s.tempo - self._sacode_t) / SACODE_DURA)
         vhs = min(1.0, 0.75 * perto ** 1.5 + (0.35 if s.encarando else 0.0) + (0.5 if s.piscando > 0 else 0.0)
-                  + 0.12 * s.tensao + (1.0 if rosto else 0.0)) * (1 - dia) * (0.0 if foto else 1.0)
-        neb = tuple(c + (t - c) * dia for c, t in zip(self.mapa.nevoa, (0.36, 0.34, 0.40), strict=True))
+                  + 0.12 * s.tensao + (1.0 if rosto else 0.0) + (FITA_IMITADORA if regras.imitadora_vem(s) else 0.0)
+                  + SACODE_FITA * sacode) * (1 - dia) * (0.0 if foto else 1.0) * op.vhs
+        brilho = op.brilho
+        neb = tuple(min(1.0, (c + (t - c) * dia) * brilho)
+                    for c, t in zip(self.mapa.nevoa, (0.36, 0.34, 0.40), strict=True))
         noite = regras.escuridao(s)  # a lua se pondo: a neblina fecha
         longe = self.mapa.neblina_longe - 8.0 * noite - 5.0 * s.chuva
         neblina = (3.0, 60.0) if foto else (3.0 + 13 * dia, longe + (45.0 - longe) * dia)
-        r.definir_estilo(dataclasses.replace(ESTILO_PS1, grao=0.035 + 0.16 * perto ** 2 * (1 - dia), fundo=neb,
-                                             neblina_cor=neb, neblina=neblina, vhs=vhs, espelhar=s.espelho))
+        r.definir_estilo(dataclasses.replace(ESTILO_PS1, grao=0.035 + 0.16 * perto ** 2 * (1 - dia) * op.vhs, fundo=neb,
+                                             neblina_cor=neb, neblina=neblina, vhs=vhs, espelhar=s.espelho,
+                                             tremor=op.tremor > 0))
         olhos = s.olhos()
+        if sacode > 0 and op.tremor > 0:
+            k = SACODE_FORCA * sacode * op.tremor
+            olhos = (olhos[0] + k * math.sin(s.tempo * 53.0), olhos[1] + k * math.sin(s.tempo * 71.0), olhos[2])
         olhar = regras.direcao(s.giro, s.inclina)
         r.definir_camera(olhos, tuple(o + d for o, d in zip(olhos, olhar, strict=True)), 64.0, 0.05, 60.0)
         direita = (math.cos(s.giro), 0.0, math.sin(s.giro))
         origem = (olhos[0] + direita[0] * 0.25, olhos[1] - 0.2, olhos[2] + direita[2] * 0.25)  # na mao direita
-        lua = 1.0 - 0.75 * noite
+        lua = (1.0 - 0.75 * noite) * brilho
         luzes = [Luz3D("dir", LUA.vetor, tuple(c * lua for c in LUA.cor))]
         forca = regras.forca_da_luz(s)
         if forca > 0:
             luzes.append(Luz3D("foco", origem, (3.9 * forca, 3.6 * forca, 3.1 * forca), 30.0, direcao=s.feixe,
-                               cone=(math.cos(math.radians(23)), math.cos(math.radians(9)))))
+                         cone=(math.cos(math.radians(23)), math.cos(math.radians(9)))))
         if s.sinal > 0 and s.sinal_pos is not None:  # o sinalizador: vermelho, tremendo
             sx, sz = s.sinal_pos
             k = min(1.0, s.sinal / 1.5) * (0.85 + 0.15 * math.sin(s.tempo * 23) * math.sin(s.tempo * 7))
@@ -573,8 +652,10 @@ class TerrorScene(IScene):
             luzes.append(Luz3D("ponto", olhos, (6.0, 6.0, 6.0), 16.0))
         perto_luzes = sorted(self.mapa.luzes, key=lambda luz: math.hypot(luz[0][0] - s.x, luz[0][2] - s.z))
         luzes += [Luz3D("ponto", pos, cor, alc) for pos, cor, alc in perto_luzes[:max(0, 8 - len(luzes))]]
-        ceu = tuple(c + (t - c) * dia for c, t in zip((0.06, 0.065, 0.09), (0.55, 0.5, 0.55), strict=True))
-        r.definir_iluminacao(Iluminacao3D(ceu=ceu, solo=(0.015 + 0.2 * dia,) * 3, luzes=tuple(luzes)))
+        if brilho != 1.0:  # as opcoes: o brilho escala toda luz (o Estilo3D nao tem gama)
+            luzes = [dataclasses.replace(luz, cor=tuple(c * brilho for c in luz.cor)) for luz in luzes]
+        ceu = tuple((c + (t - c) * dia) * brilho for c, t in zip((0.06, 0.065, 0.09), (0.55, 0.5, 0.55), strict=True))
+        r.definir_iluminacao(Iluminacao3D(ceu=ceu, solo=((0.015 + 0.2 * dia) * brilho,) * 3, luzes=tuple(luzes)))
         r.atualizar_malha(self.poeira, *self._poeira())
         r.atualizar_malha(self.chuva, *self._chuva())
         r.desenhar(self.cenario)
@@ -852,6 +933,9 @@ class TerrorScene(IScene):
         if s.tempo - self._foto_t < 5.0:  # a polaroide
             r.draw_ui_rect(w - 300, h - 300, 272, 186, (226, 222, 210, 245))
             r.draw_ui_image(ID_FOTO, w - 292, h - 292, anchor=(0.0, 0.0), scale=0.8)
+            if s.foto_recado:  # a tinta UV que so a foto mostra, escrita por cima do quadro
+                _centro(r, w - 164 + 1, h - 232 + 1, s.foto_recado, 15, UV_HALO)
+                _centro(r, w - 164, h - 232, s.foto_recado, 15, UV)
         flash = s.tempo - self._flash_t
         if 0 <= flash < 0.5:
             r.draw_ui_rect(0, 0, w, h, (255, 255, 255, int(255 * (1 - flash / 0.5))))

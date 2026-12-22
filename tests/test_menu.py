@@ -38,10 +38,10 @@ def test_tecla_errada_zera_mas_aproveita_o_primeiro_passo():
 
 
 def test_o_menu_comum_e_o_de_desenvolvedor():
-    assert menu.itens(False, None) == ["nova", "sair"]
-    assert menu.itens(False, {"noite_n": 2}) == ["continuar", "nova", "sair"]
+    assert menu.itens(False, None) == ["nova", "opcoes", "sair"]
+    assert menu.itens(False, {"noite_n": 2}) == ["continuar", "nova", "opcoes", "sair"]
     dev = menu.itens(True, None)
-    assert dev[:2] == ["nova", "sair"] and "noite" in dev and "espelhado" in dev and "imortal" in dev
+    assert dev[:3] == ["nova", "opcoes", "sair"] and "noite" in dev and "espelhado" in dev and "imortal" in dev
 
 
 def test_a_campanha_fica_salva_e_continua_de_onde_parou():
@@ -104,5 +104,5 @@ def test_os_finais_ficam_salvos(progresso_temporario):
 
 def test_o_pesadelo_aparece_depois_de_um_final():
     assert "pesadelo" not in menu.itens(False, None)
-    assert menu.itens(False, None, {"falso"}) == ["nova", "pesadelo", "sair"]
+    assert menu.itens(False, None, {"falso"}) == ["nova", "pesadelo", "opcoes", "sair"]
     assert "pesadelo" not in menu.itens(False, {"noite_n": 9}, {"falso"})  # ja esta nele

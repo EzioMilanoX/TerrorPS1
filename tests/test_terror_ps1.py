@@ -119,7 +119,8 @@ def test_o_coracao_acelera_com_ele_perto():
 def test_os_sons_sao_gerados_uma_vez(tmp_path):
     from terror_ps1 import sons
     caminhos = sons.gerar(tmp_path)
-    assert set(caminhos) == set(sons.SONS) and all(c.stat().st_size > 1000 for c in caminhos.values())
+    abafados = {nome + sons.ABAFADO for nome in sons.ABAFAVEIS}
+    assert set(caminhos) == set(sons.SONS) | abafados and all(c.stat().st_size > 1000 for c in caminhos.values())
     antes = {c: c.stat().st_mtime_ns for c in caminhos.values()}
     sons.gerar(tmp_path)
     assert {c: c.stat().st_mtime_ns for c in caminhos.values()} == antes

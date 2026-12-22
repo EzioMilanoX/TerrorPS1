@@ -2,7 +2,7 @@
 # License, v. 2.0. If a copy of the MPL was not distributed with this
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-"""O menu de entrada: a campanha (continuar ou comecar de novo) e sair.
+"""O menu de entrada: a campanha (continuar ou comecar de novo), as opcoes de video e som e sair.
 
 Escondido: o mesmo codigo dos outros jogos (Hertz & Beats): cima, cima, baixo, baixo,
 esquerda, direita, esquerda, direita -- setas ou WASD. Liga e desliga o modo desenvolvedor
@@ -21,6 +21,7 @@ from ouroboros.interfaces.audio_engine import IAudioEngine
 from ouroboros.interfaces.input_provider import IInputProvider
 from ouroboros.interfaces.renderer import IRenderer
 
+from terror_ps1 import opcoes as opcoes_mod
 from terror_ps1 import progresso, regras, sons
 
 # cada passo aceita qualquer uma das acoes: as setas viram (girar_*), A/D andam de lado -- as duas valem
@@ -70,7 +71,7 @@ def itens(dev: bool, campanha: dict | None, fins: set[str] | frozenset = frozens
     o pesadelo (se a campanha ja nao estiver nele)."""
     no_pesadelo = campanha is not None and campanha.get("noite_n", 0) > len(regras.FASES)
     lista = (["continuar"] if campanha else []) + ["nova"] + (["pesadelo"] if fins and not no_pesadelo else [])
-    lista += ["sair"]
+    lista += ["opcoes", "sair"]
     if dev:
         lista += ["noite", "espelhado"] + [k for k, _ in TRAPACAS]  # a noite: A/D troca
     return lista
@@ -78,9 +79,14 @@ def itens(dev: bool, campanha: dict | None, fins: set[str] | frozenset = frozens
 
 class MenuScene(IScene):
     def __init__(self, entrada: IInputProvider, renderer: IRenderer, audio: IAudioEngine | None,
-                 jogar: Callable[[regras.Estado, str], None], ao_sair: Callable[[], None]) -> None:
+                 jogar: Callable[[regras.Estado, str], None], ao_sair: Callable[[], None],
+                 opcoes: opcoes_mod.Opcoes | None = None) -> None:
+        """`opcoes`: as mesmas que as noites usam (o menu muda e salva; a noite le)."""
         self.entrada, self.renderer, self.audio = entrada, renderer, audio
         self.jogar, self.ao_sair = jogar, ao_sair
+        self.opcoes = opcoes or opcoes_mod.Opcoes()
+        self.em_opcoes = False  # a tela de opcoes aberta
+        self.sel_opcao = 0
         self.dev = False
         self.espelhado = False
         self.noite_dev = 1  # a noite escolhida no modo dev (a ultima e a secreta)
@@ -101,6 +107,9 @@ class MenuScene(IScene):
     def update(self, world: World, delta_time: float) -> None:
         self.tempo += delta_time
         e = self.entrada
+        if self.em_opcoes:
+            self._opcoes(e)
+            return
         if e.is_action_pressed("sair"):
             self.ao_sair()
             return
@@ -109,7 +118,7 @@ class MenuScene(IScene):
             self.dev = not self.dev
             self.sel = 0
             if self.audio is not None:
-                self.audio.play_one_shot("sino" if self.dev else "clique", 0.8)
+                self.audio.play_one_shot("sino" if self.dev else "clique", 0.8 * self.opcoes.volume)
         lista = itens(self.dev, progresso.campanha(), progresso.fins())
         passo = int(e.is_action_pressed("tras")) - int(e.is_action_pressed("frente"))
         if passo:
@@ -122,10 +131,40 @@ class MenuScene(IScene):
         if e.is_action_pressed("soltar"):
             self._escolher(lista[self.sel])
 
+    def _opcoes(self, e: IInputProvider) -> None:
+        """A tela de opcoes: W/S escolhe, A/D muda (e salva na hora), ESC ou "Voltar" fecha."""
+        lista = (*opcoes_mod.CAMPOS, "voltar")
+        if e.is_action_pressed("sair"):
+            self.em_opcoes = False
+            return
+        passo = int(e.is_action_pressed("tras")) - int(e.is_action_pressed("frente"))
+        self.sel_opcao = (self.sel_opcao + passo) % len(lista)
+        item = lista[self.sel_opcao]
+        if item == "voltar":
+            if e.is_action_pressed("soltar"):
+                self.em_opcoes = False
+            return
+        lado = int(e.is_action_pressed("direita")) - int(e.is_action_pressed("esquerda"))
+        if item == "tela_cheia" and e.is_action_pressed("soltar"):
+            lado = 1
+        if not lado:
+            return
+        opcoes_mod.mudar(self.opcoes, item, lado)
+        if item == "tela_cheia":
+            self.renderer.set_fullscreen(self.opcoes.tela_cheia)
+        if item == "volume" and self.audio is not None:  # ouvir o volume novo
+            self.audio.play_one_shot("clique", 0.6 * self.opcoes.volume)
+        try:
+            opcoes_mod.salvar(self.opcoes)
+        except OSError:
+            pass  # sem onde salvar, vale so ate fechar o jogo
+
     def _escolher(self, item: str) -> None:
         campanha = progresso.campanha()
         if item == "sair":
             self.ao_sair()
+        elif item == "opcoes":
+            self.em_opcoes, self.sel_opcao = True, 0
         elif item == "continuar" and campanha:
             self._comecar(regras.noite_da_campanha(campanha), "campanha")
         elif item == "pesadelo":
@@ -169,6 +208,8 @@ class MenuScene(IScene):
             return "Nova campanha -- apagar o progresso? (ESPACO de novo)" if self.confirmar_nova else "Nova campanha"
         if item == "sair":
             return "Sair"
+        if item == "opcoes":
+            return "Opcoes -- brilho, volume, mouse, fita"
         if item == "pesadelo":
             if self.confirmar_nova and campanha:
                 return "Pesadelo -- apagar a campanha? (ESPACO de novo)"
@@ -196,6 +237,9 @@ class MenuScene(IScene):
         tremor = 0.85 + 0.15 * math.sin(self.tempo * 9.0) * math.sin(self.tempo * 2.3)  # a luz falhando
         _centro(r, w / 2, 96, "TERROR PS1", 44, (int(210 * tremor), int(196 * tremor), int(180 * tremor), 255))
         _centro(r, w / 2, 148, "Ayame sumiu na floresta. Sete omamori, um santuario, e ate amanhecer.", 14, APAGADO)
+        if self.em_opcoes:
+            self._desenhar_opcoes(r, w, h)
+            return
         lista = itens(self.dev, progresso.campanha(), progresso.fins())
         y, passo = (190, 24) if self.dev else (200, 28)
         for i, item in enumerate(lista):
@@ -209,6 +253,25 @@ class MenuScene(IScene):
             _centro(r, w / 2, y, f"> {texto} <" if escolhido else texto, 17 if escolhido else 16, cor)
             y += passo
         _centro(r, w / 2, h - 34, "W/S escolhe   ESPACO confirma   ESC sai", 13, APAGADO)
+
+
+    def _desenhar_opcoes(self, r: IRenderer, w: float, h: float) -> None:
+        """As opcoes, com uma faixa de cinzas para acertar o brilho: o 2o quadrado tem que sumir
+        quase todo, o 3o tem que aparecer."""
+        lista = (*opcoes_mod.CAMPOS, "voltar")
+        y = 196
+        for i, item in enumerate(lista):
+            texto = "Voltar" if item == "voltar" else opcoes_mod.texto(self.opcoes, item)
+            escolhido = i == self.sel_opcao
+            _centro(r, w / 2, y, f"> {texto} <" if escolhido else texto, 17 if escolhido else 16,
+                    TINTA if escolhido else APAGADO)
+            y += 28
+        k = self.opcoes.brilho
+        for j, cinza in enumerate((4, 12, 26, 48)):  # quadrados quase pretos, como a mata a noite
+            c = min(255, int(cinza * k))
+            r.draw_ui_rect(w / 2 - 98 + j * 50, y + 6, 46, 28, (c, c, c + 2, 255))
+        _centro(r, w / 2, y + 42, "o segundo quadrado quase some; o terceiro aparece", 13, APAGADO)
+        _centro(r, w / 2, h - 34, "W/S escolhe   A/D muda   ESC volta", 13, APAGADO)
 
 
 def _centro(r: IRenderer, x: float, y: float, texto: str, tam: int, cor) -> None:

@@ -34,6 +34,7 @@ from typing import TYPE_CHECKING
 
 from ouroboros.core.colisao3d import Capsula, MundoColisao3D, ResultadoMovimento
 
+from terror_ps1 import verdades
 from terror_ps1.mapa import CORPO, VISAO
 
 if TYPE_CHECKING:
@@ -43,6 +44,10 @@ ALTURA_OLHOS = 1.55
 ALTURA_CORPO = 1.7  # a capsula do jogador no MundoColisao3D (o raio e RAIO_JOGADOR)
 OLHOS_VULTO = 2.4  # de onde ele olha (a cabeca dele e alta)
 FOLGA_VISAO = 0.7  # o raio de visao para antes do alvo: o proprio corpo da coisa nao a esconde
+FOTO_RECADO = 12.0  # a foto mostra a tinta UV ate esta distancia
+ALTURA_RECADO = 1.0
+ACHOU_DE_NOVO = 2.0  # o registro conta "ele te achou" so se ele estava sem saber de voce ha tanto tempo
+ALTURA_SOM = 1.2  # de onde sai o som de um monstro (para saber se ha tronco ou parede no meio)
 ABAIXADO = 0.6  # quanto os olhos descem agachado
 VELOCIDADE = 2.2  # unidades por segundo
 VEL_CORRER = 3.7
@@ -232,6 +237,24 @@ def direcao(giro: float, inclina: float = 0.0) -> tuple[float, float, float]:
 
 
 @dataclass
+class Conta:
+    """O que o registro da noite guarda (`resumo`): sobrevive as mortes da mesma noite e zera na
+    seguinte. Contado nos eventos, nunca a cada quadro (so o tempo escondido soma o dt)."""
+    mortes: dict[str, int] = field(default_factory=dict)  # quem -> quantas
+    achou: dict[str, int] = field(default_factory=dict)  # como o vulto te achou: "luz", "perto" ou o som
+    cego_ouviu: dict[str, int] = field(default_factory=dict)  # o som que fez o Cego correr
+    escondido_s: float = 0.0
+    mentiras: int = 0
+    pilhas: int = 0  # pegas no chao
+    fotos: int = 0  # filme gasto (a foto de um recado devolve; conta igual)
+    recados: int = 0
+
+
+def _somar(contas: dict[str, int], chave: str) -> None:
+    contas[chave] = contas.get(chave, 0) + 1
+
+
+@dataclass
 class Estado:
     x: float = INICIO[0]
     z: float = INICIO[1]
@@ -303,11 +326,14 @@ class Estado:
     achado: bool = False  # ele achou o esconderijo
     desde_pista: float = 99.0  # segundos desde a ultima vez que ele soube de voce
     filme: int = FILME
+    foto_recado: str = ""  # o recado em tinta UV que a ultima foto pegou
+    recados_lidos: list[str] = field(default_factory=list)  # nesta noite (a primeira foto de cada um devolve o filme)
     flash: float = 0.0  # >0: o vulto ainda cego do flash
     ayame: list[float] | None = None  # [x, z, alvo x, alvo z, vida]
     espera_ayame: float = AYAME_ESPERA[0]
     pequena: tuple[float, float] | None = None
     relogio_pequena: float = 0.0
+    pequena_na_luz: bool = False  # a luz esta nela (e voce a ve): a virada da o estalo
     relogio_noite: float = 0.0
     chuva: float = 0.0
     chuva_janela: tuple[float, float] = (1e9, 1e9)
@@ -371,6 +397,7 @@ class Estado:
     correr_antes: bool = False
     espera_imita: float = IMITA_ESPERA[0]
     rng: random.Random = field(default_factory=lambda: random.Random(13), repr=False)
+    conta: Conta = field(default_factory=Conta)  # o registro da noite (sobrevive as mortes)
 
     def __post_init__(self) -> None:
         if self.mapa is not None and not self.amuletos and not self.coletados:
@@ -581,6 +608,8 @@ def atualizar(e: Estado, dt: float, frente: float, lado: float, girar: float, al
         return
     e.relogio_noite += dt
     e.desde_pista += dt
+    if e.escondido:
+        e.conta.escondido_s += dt
     giro_antes = e.giro
     e.giro += girar * GIRO * dt + olhar[0] * SENSIBILIDADE
     e.inclina = min(max(e.inclina - olhar[1] * SENSIBILIDADE, -INCLINA_MAX), INCLINA_MAX)
@@ -654,22 +683,27 @@ def atualizar(e: Estado, dt: float, frente: float, lado: float, girar: float, al
 
 # ------------------------------------------------------------------ o corpo
 
-def _ouviu(e: Estado, raio: float) -> None:
-    """Um barulho onde voce esta: se ele estiver dentro do raio, agora ele sabe."""
+def _ouviu(e: Estado, raio: float, som: str = "") -> None:
+    """Um barulho onde voce esta: se ele estiver dentro do raio, agora ele sabe. `som`: qual
+    (para o registro da noite)."""
     raio *= 1.0 - (1.0 - CHUVA_ABAFA) * e.chuva  # a chuva cobre o barulho
     e.ultimo_ruido = (e.x, e.z, raio, e.tempo)
     if e.mapa is not None and e.dist_vulto() < raio:
-        _soube(e)
+        _soube(e, som)
     if e.cego is not None and e.dist_cego() < raio * CEGO_OUVIDO:  # o Cego corre para o som
         if not e.cego_correndo:
             e.eventos.append("cego_ouviu")  # so na virada: o gemido de quando ele ouve
+            _somar(e.conta.cego_ouviu, som or "?")
         e.cego_alvo, e.cego_correndo = (e.x, e.z), True
         if e.escondido:
             e.achado = True
 
 
-def _soube(e: Estado) -> None:
-    """Ele sabe onde voce esta (e se voce esta escondido, achou o esconderijo)."""
+def _soube(e: Estado, como: str = "") -> None:
+    """Ele sabe onde voce esta (e se voce esta escondido, achou o esconderijo). `como`: pela luz,
+    de perto ou qual som -- o registro conta quando ele nao sabia de voce ha `ACHOU_DE_NOVO` s."""
+    if como and e.desde_pista > ACHOU_DE_NOVO:
+        _somar(e.conta.achou, como)
     e.pista, e.sem_pista, e.desde_pista = (e.x, e.z), 0.0, 0.0
     if e.escondido:
         e.achado = True
@@ -720,10 +754,13 @@ def _andar(e: Estado, dt: float, frente: float, lado: float, soltar: bool, obsta
         raio = RUIDO_PASSO[modo]
         if e.na_agua:  # na agua, ate agachado espirra
             raio = max(raio, RUIDO_AGUA[e.na_agua] * (0.5 if e.agachado else 1.0))
+        som = "agua" if e.na_agua else modo
         if e.carregando:
             e.eventos.append("tilinta")
-            raio = max(raio, RUIDO_TILINTAR * e.carregando * (0.5 if e.agachado else 1.0))
-        _ouviu(e, raio)
+            tilintar = RUIDO_TILINTAR * e.carregando * (0.5 if e.agachado else 1.0)
+            som = "tilintar" if tilintar > raio else som
+            raio = max(raio, tilintar)
+        _ouviu(e, raio, som)
     if e.mapa is not None:
         if not e.rastro or math.hypot(e.x - e.rastro[-1][0], e.z - e.rastro[-1][1]) > 2.5:
             e.rastro = (e.rastro + [(e.x, e.z)])[-120:]
@@ -737,7 +774,7 @@ def _andar(e: Estado, dt: float, frente: float, lado: float, soltar: bool, obsta
                 if not g[2] and math.hypot(e.x - g[0], e.z - g[1]) < GRAVETO:
                     g[2] = 1.0
                     e.eventos.append("graveto")
-                    _ouviu(e, RUIDO_GRAVETO)
+                    _ouviu(e, RUIDO_GRAVETO, "graveto")
 
 
 def _obstaculos_vivos(e: Estado) -> list[tuple[float, float, float]]:
@@ -761,7 +798,7 @@ def _respirar(e: Estado, dt: float, segurar: bool) -> None:
             e.escondido, e.fora, e.achado = None, None, False
             e.ar, e.segurando, e.sem_ar, e.folego = 0.0, False, True, 1.0
             e.eventos += ["saiu", "arfou"]
-            _ouviu(e, RUIDO_ARFAR)
+            _ouviu(e, RUIDO_ARFAR, "arfar")
         return
     e.segurando = segurar and not e.sem_ar and e.ar > 0
     if e.segurando:
@@ -769,14 +806,14 @@ def _respirar(e: Estado, dt: float, segurar: bool) -> None:
         if e.ar <= 0:  # nao aguentou: puxa o ar alto
             e.ar, e.segurando, e.sem_ar, e.folego = 0.0, False, True, 1.0
             e.eventos.append("arfou")
-            _ouviu(e, RUIDO_ARFAR)
+            _ouviu(e, RUIDO_ARFAR, "arfar")
         return
     e.ar = min(1.0, e.ar + dt / AR_VOLTA)
     e.relogio_respira -= dt
     if e.folego > 0.25 and e.relogio_respira <= 0:  # ofegante: da para ouvir de perto
         e.relogio_respira = RESPIRA_INTERVALO * (1.2 - 0.5 * e.folego)
         e.eventos.append("respira")
-        _ouviu(e, RUIDO_RESPIRA * e.folego)
+        _ouviu(e, RUIDO_RESPIRA * e.folego, "respiracao")
 
 
 def _itens(e: Estado) -> None:
@@ -791,6 +828,7 @@ def _itens(e: Estado) -> None:
             e.pilhas.remove(p)
             e.pilha = min(1.0, e.pilha + CARGA_PILHA)
             e.eventos.append("pilha")
+            e.conta.pilhas += 1
     for arm in e.armadilhas:
         if not arm[2] and e.preso <= 0 and math.hypot(e.x - arm[0], e.z - arm[1]) < ARMADILHA:
             arm[2] = 1.0
@@ -798,6 +836,8 @@ def _itens(e: Estado) -> None:
             e.eventos.append("armadilha")
             if e.mapa.tem_farejador:
                 _cortar(e)
+            if e.desde_pista > ACHOU_DE_NOVO:
+                _somar(e.conta.achou, "armadilha")
             _vulto_ouviu(e)
             e.desde_pista = 0.0
     for pg in list(e.paginas_no_chao):
@@ -871,6 +911,14 @@ def _fotografar(e: Estado) -> None:
     if not e.filme_infinito:
         e.filme -= 1
     e.eventos.append("foto")
+    e.conta.fotos += 1
+    e.foto_recado = recado_na_foto(e) or ""
+    if e.foto_recado and e.foto_recado not in e.recados_lidos:  # quem explora nao perde o filme
+        e.recados_lidos.append(e.foto_recado)
+        if not e.filme_infinito:
+            e.filme += 1
+        e.eventos.append("recado")
+        e.conta.recados += 1
     fx, _, fz = direcao(e.giro)
     for alvo, nome in ((e.vulto, "vulto"), (e.pequena, "pequena")):
         if alvo is None:
@@ -885,7 +933,26 @@ def _fotografar(e: Estado) -> None:
                 e.pequena = (alvo[0] - dx / d * passo, alvo[1] - dz / d * passo)
                 e.eventos.append("pequena_anda")
     if e.mapa is not None and not e.flash and e.dist_vulto() < VE_A_LUZ:
-        _soube(e)  # o clarao se ve de longe
+        _soube(e, "luz")  # o clarao se ve de longe
+
+
+def recados(e: Estado) -> list[tuple[float, float, str]]:
+    """Os recados em tinta UV desta noite (`verdades.RECADOS`): (x, z, texto)."""
+    if e.mapa is None:
+        return []
+    m, lista = e.mapa, []
+    for onde, texto in verdades.RECADOS.get(m.bioma, ()):
+        pos = m.altar_oitavo if onde == "altar" else m.marcos.get(onde)
+        if pos is not None:
+            lista.append((pos[0], pos[1], texto))
+    return lista
+
+
+def recado_na_foto(e: Estado) -> str | None:
+    """O recado que a camera pega agora: o mais perto, a menos de `FOTO_RECADO`, na vista."""
+    perto = [(math.hypot(x - e.x, z - e.z), texto) for x, z, texto in recados(e)
+             if math.hypot(x - e.x, z - e.z) < FOTO_RECADO and e.na_vista(x, z, ALTURA_RECADO)]
+    return min(perto)[1] if perto else None
 
 
 def _noite(e: Estado, dt: float) -> None:
@@ -955,6 +1022,10 @@ def _pequena(e: Estado, dt: float) -> None:
     no_sinal = e.sinal > 0 and e.sinal_pos is not None and math.hypot(px - e.sinal_pos[0], pz - e.sinal_pos[1]) < SINAL_RAIO
     e.relogio_pequena += dt
     na_luz = e.iluminando((px, 0.35, pz)) or no_sinal
+    visivel = na_luz and ve(e.mapa, e.olhos(), (px, 0.35, pz))  # atras da parede, nada: o sinal nao entrega onde ela esta
+    if visivel and not e.pequena_na_luz:
+        e.eventos.append("pequena_na_luz")
+    e.pequena_na_luz = visivel
     acesa = e.luz_ligada() and forca_da_luz(e) >= 0.3
     intervalo = PEQUENA_INTERVALO if na_luz else PEQUENA_INTERVALO_LONGE
     if (na_luz or acesa) and e.relogio_pequena >= intervalo and d > 1e-6:
@@ -1070,7 +1141,7 @@ def _imitadora(e: Estado, dt: float) -> None:
         e.imitadora = None
         e.eventos.append("imitadora_some")
         return
-    if not e.de_frente(x, z) and d < IMITA_ALCANCE:  # de costas para ela: ela corre
+    if imitadora_vem(e):  # de costas para ela: ela corre
         passo = min(IMITA_CORRE * dt, d)
         x, z = x + (e.x - x) / d * passo, z + (e.z - z) / d * passo
         e.eventos.append("imitadora_corre")
@@ -1078,6 +1149,14 @@ def _imitadora(e: Estado, dt: float) -> None:
     if e.dist_imitadora() < IMITA_PEGA:
         if _pegar(e, "imitadora"):
             e.imitadora = None
+
+
+def imitadora_vem(e: Estado) -> bool:
+    """A regra dela: perto (menos de `IMITA_ALCANCE`) e voce de costas, ela corre. A imagem usa
+    a mesma conta (a faixa da fita sobe)."""
+    if e.imitadora is None:
+        return False
+    return not e.de_frente(e.imitadora[0], e.imitadora[1]) and e.dist_imitadora() < IMITA_ALCANCE
 
 
 def costas_do_fantoche(e: Estado) -> tuple[float, float, float]:
@@ -1160,6 +1239,7 @@ def _pegar(e: Estado, quem: str) -> bool:
         return False
     e.pego, e.quem_pegou = PEGO_DURA, quem
     e.eventos.append("pegou")
+    _somar(e.conta.mortes, quem)
     return True
 
 
@@ -1361,6 +1441,7 @@ def _mentir(e: Estado) -> None:
     mentira = ("pegadas", "placa", "arvore", "mapa")[e.mentiras % 4]
     if {"pegadas": _pegadas, "placa": _placa_mente, "arvore": _arvore_anda, "mapa": _mapa_mente}[mentira](e):
         e.mentiras += 1
+        e.conta.mentiras += 1
         e.mentiu = True
 
 
@@ -1459,15 +1540,19 @@ def _diretor(e: Estado, dt: float, d: float) -> None:
 def _saber(e: Estado, d: float, dt: float) -> None:
     """O que ele sabe de voce: a luz acesa se ve de longe, e de perto ele sente."""
     if e.escondido and not e.achado:  # escondido: so a luz acesa ou a respiracao, de pertinho, te entregam
-        if (e.luz_ligada() and d < VE_A_LUZ) or (d < ACHA_ESCONDIDO and not e.segurando):
-            _soube(e)
+        if e.luz_ligada() and d < VE_A_LUZ:
+            _soube(e, "luz")
+        elif d < ACHA_ESCONDIDO and not e.segurando:
+            _soube(e, "respiracao")
         elif e.pista is None:
             e.sem_pista += dt
             if e.sem_pista > SEM_PISTA_MAX:  # ele vem conferir o esconderijo -- mas nao sabe se voce esta la
                 e.pista, e.sem_pista = (e.x, e.z), 0.0
         return
-    if (e.luz_ligada() and forca_da_luz(e) >= 0.3 and d < VE_A_LUZ and vulto_te_ve(e)) or d < SENTE:
-        _soube(e)
+    if e.luz_ligada() and forca_da_luz(e) >= 0.3 and d < VE_A_LUZ and vulto_te_ve(e):
+        _soube(e, "luz")
+    elif d < SENTE:
+        _soube(e, "perto")
     elif e.pista is None:
         e.sem_pista += dt
         if e.sem_pista > SEM_PISTA_MAX:  # sem pista por muito tempo, a floresta conta para ele
@@ -1535,6 +1620,14 @@ def lado_de(e: Estado, x: float, z: float) -> float:
     return (vx * math.cos(e.giro) + vz * math.sin(e.giro)) / d
 
 
+def abafado(e: Estado, x: float, z: float) -> bool:
+    """O som que sai de (x, z) chega abafado? Submerso, sempre; senao, se ha tronco ou parede
+    entre ele e os seus ouvidos (a mesma visao de `ve`: o que e baixo nao tapa)."""
+    if e.escondido == "submerso":
+        return True
+    return not ve(e.mapa, e.olhos(), (x, ALTURA_SOM, z))
+
+
 def lado_do_vulto(e: Estado) -> float:
     return lado_de(e, *e.vulto)
 
@@ -1586,7 +1679,7 @@ def nome_do_jizo(e: Estado) -> str | None:
 PEGO_DURA = 3.0  # a tela de "pego" (os primeiros 1,3 s, o vulto: o rosto dele)
 
 PERSISTE = ("mapa", "tempo", "eventos", "rng", "noite_n", "espelho", "aprendeu_base", "memoria", "jizo_entrada",
-            "imortal", "pilha_infinita", "filme_infinito", "dev")
+            "imortal", "pilha_infinita", "filme_infinito", "dev", "conta")
 
 
 def reiniciar(e: Estado) -> None:
@@ -1645,6 +1738,16 @@ def proxima_noite(e: Estado, secreta: bool = False) -> None:
     else:
         e.jizo_entrada = None
     reiniciar(e)
+    e.conta = Conta()  # o registro comeca outra noite
+
+
+def resumo(e: Estado) -> dict:
+    """O registro da noite (`Conta`), pronto para o `SessionLog`: so numeros, textos e dicts."""
+    c = e.conta
+    return {"noite": e.noite_n, "bioma": e.mapa.bioma if e.mapa is not None else "", "espelho": e.espelho,
+            "mortes": dict(c.mortes), "achou": dict(c.achou), "cego_ouviu": dict(c.cego_ouviu),
+            "escondido_s": round(c.escondido_s, 1), "mentiras": c.mentiras, "pilhas": c.pilhas,
+            "fotos": c.fotos, "recados": c.recados, "omamori": e.coletados}
 
 
 def forca_da_luz(e: Estado) -> float:

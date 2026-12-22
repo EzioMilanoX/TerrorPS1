@@ -171,6 +171,24 @@ páginas pelo caderno queimado = o pesadelo (`paginas_queimadas()`: uma folha po
 de `mapa.PARES_TEXTO` e os números do código; `[[palavra]]` = palavra comida pelo fogo; beiras e
 furos sorteados com semente fixa). "o caderno de antes" volta.
 
+## Som abafado, sinais, recados e opções (2026-12-15, não lançado)
+- Som de fora: na cena, use `_de(nome, volume, x, z)` (lado + abafado) ou `_tocar(nome, volume, pan)`;
+  nunca `audio.play_*` direto (o volume das opções e o abafado passam por eles). Som novo que vem
+  de fora entra em `sons.ABAFAVEIS` (gera `<nome>_abafado`).
+- Sinais por regra (`cena.render`): `FITA_IMITADORA`, `SACODE_*` (evento `fantoche_cai`), evento
+  `pequena_na_luz` (`Estado.pequena_na_luz`, só com linha de visão). Números são chute: calibrar
+  só quando o Enzo pedir.
+- Recados UV: `verdades.RECADOS` (bioma -> (marco ou "altar", frase do diário)); `regras.recados`,
+  `regras.recado_na_foto`, `Estado.foto_recado`/`recados_lidos`.
+- Registro por noite: `registro.abrir()` (SessionLog, engine 0.6.0) em `__main__`, passado à cena por
+  `composition`; fechado no `finally` (com `registrar_fim("fechou")` se uma noite estava aberta).
+  A conta mora em `Estado.conta` (`regras.Conta`, em `PERSISTE`: sobrevive às mortes, zera em
+  `proxima_noite`). Conte em eventos, nunca a cada quadro; `_soube(e, como)` e `_ouviu(e, raio, som)`
+  dizem como ele te achou. A cena grava `noite_inicio`, `morte` (critical) e `noite_fim` (uma vez).
+- Opções: `opcoes.py` (`Opcoes`, `FAIXAS`), dividida entre o menu e as noites por `composition`.
+  O volume é multiplicador do jogo (as categorias da engine saíram na v0.6.0 e ainda não são usadas); o
+  brilho escala luzes, céu, chão e neblina.
+
 ## Próximos passos
 - Calibrar (só quando o Enzo pedir): raios de som, tensão, frequência das mentiras.
 - Ideias que ficaram de fora da v0.2: ser pego custa um amuleto (em vez de recomeçar) e o

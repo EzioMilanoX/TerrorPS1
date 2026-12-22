@@ -1,5 +1,27 @@
 # Changelog — Terror PS1
 
+## Não lançado
+
+### Novo
+- **Som abafado atrás do obstáculo.** Os sons de fora (monstros, bichos, chuva, a roda, o guizo)
+  ganharam uma versão abafada, pré-gerada com o `_passa_baixa` de `sons.py` (nada filtrado em
+  tempo real). Toca quando há tronco ou parede entre o som e você (`regras.abafado`, a mesma
+  visão de `regras.ve`) e, submerso, sempre.
+- **A imagem avisa a regra.** A fita sobe quando a Imitadora está perto e você de costas
+  (`regras.imitadora_vem`, a mesma conta da regra dela); a imagem sacode quando a luz pega as
+  costas do Fantoche; um estalo agudo (`estalo_agudo`) quando a luz entra na Pequena e você a vê
+  (atrás da parede, nada: o sinal não entrega onde ela está).
+- **Inscrições que só a foto mostra.** Recados em tinta UV (as frases do diário) em 2 ou 3
+  lugares por noite (`verdades.RECADOS`): a foto que pega um deles mostra o recado na polaroide,
+  e a primeira foto de cada um devolve o filme.
+- **Registro por noite** (`registro.py`, o `SessionLog` da engine 0.6.0): `sessao.jsonl` ao lado do
+  progresso, com `noite_inicio`, cada `morte` (quem e onde, gravada na hora) e `noite_fim` (venceu,
+  saiu ou fechou) com a duração e a conta da noite (`regras.Conta`/`regras.resumo`): mortes por
+  monstro, como o vulto te achou (luz, perto ou qual som), o que fez o Cego correr, tempo
+  escondido, mentiras, pilhas, fotos e recados. Para medir antes de calibrar.
+- **Opções de vídeo e som** no menu (`opcoes.py`, `opcoes.json` ao lado do progresso): brilho,
+  volume, mouse, fita VHS, tremor (0 desliga também o tremor dos vértices) e tela cheia.
+
 ## 0.4.0 (2026-11-26)
 
 ### Mudou

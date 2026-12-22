@@ -370,6 +370,14 @@ def corte(rng) -> np.ndarray:
     return rasgo + gemido
 
 
+def estalo_agudo(rng) -> np.ndarray:
+    """A Pequena entrou no feixe: um estalo agudo e seco, como vidro trincando perto do ouvido."""
+    n = int(0.12 * TAXA)
+    t = np.arange(n) / TAXA
+    trinca = sum(np.sin(2 * np.pi * f * t) * a for f, a in ((5200, 1.0), (7300, 0.6), (9100, 0.35)))
+    return (0.5 * trinca + _ruido(n, rng)) * _env(n, 0.0002, 0.018)
+
+
 def farejar(rng) -> np.ndarray:
     """Ele cheirando o chao: tres fungadas rapidas e molhadas."""
     n = int(0.9 * TAXA)
@@ -389,11 +397,21 @@ SONS: dict[str, Callable] = {"passo": passo, "clique": clique, "batida": batida,
                              "tilintar": tilintar, "graveto": graveto, "sinalizador": sinalizador, "chiado": chiado,
                              "foto": foto, "chuva": chuva, "passinhos": passinhos, "estalos": estalos,
                              "esconder": esconder, "agua": agua, "cego_passo": cego_passo, "gemido": gemido,
-                             "sapos": sapos, "choro": choro, "corte": corte, "farejar": farejar, "roda": roda}
+                             "sapos": sapos, "choro": choro, "corte": corte, "farejar": farejar, "roda": roda,
+                             "estalo_agudo": estalo_agudo}
+
+# o que vem de fora (os monstros, os bichos, a chuva, a roda): tem tambem a versao abafada, tocada
+# quando ha tronco ou parede no meio (`regras.abafado`) e, submerso, sempre. Pre-gerada junto dos
+# outros WAVs: nada e filtrado em tempo real.
+ABAFAVEIS = ("galho", "sino", "cego_passo", "gemido", "choro", "passinhos", "farejar", "estalos", "roda",
+             "grilos", "sapos", "sapo", "coruja", "chuva")
+ABAFADO = "_abafado"  # sufixo do id: "galho" -> "galho_abafado"
 
 
-def _salvar(caminho: Path, som: np.ndarray) -> None:
-    som = som / (np.abs(som).max() + 1e-9) * 0.9
+def _salvar(caminho: Path, som: np.ndarray, pico: float | None = None) -> None:
+    """Normaliza pelo `pico` (o do proprio som, se None) e grava. A versao abafada usa o pico da
+    original: o que o filtro tirou (o agudo) fica mais baixo, como atras de uma parede."""
+    som = som / ((np.abs(som).max() if pico is None else pico) + 1e-9) * 0.9
     with wave.open(str(caminho), "wb") as w:
         w.setnchannels(1)
         w.setsampwidth(2)
@@ -401,11 +419,23 @@ def _salvar(caminho: Path, som: np.ndarray) -> None:
         w.writeframes((som * 32767).astype("<i2").tobytes())
 
 
+def abafar(som: np.ndarray) -> np.ndarray:
+    """O som do outro lado do tronco (ou da agua): o filtro de um polo duas vezes, quase so o grave."""
+    return _passa_baixa(_passa_baixa(som, 0.18), 0.18)
+
+
 def gerar(pasta: Path) -> dict[str, Path]:
-    """Gera (so na primeira vez, ou se `VERSAO` mudar) e devolve id -> caminho do WAV."""
+    """Gera (so na primeira vez, ou se `VERSAO` mudar) e devolve id -> caminho do WAV, com as
+    versoes abafadas de `ABAFAVEIS` (id + `ABAFADO`)."""
     pasta.mkdir(parents=True, exist_ok=True)
     caminhos = {nome: pasta / f"{nome}_v{VERSAO}.wav" for nome in SONS}
+    caminhos |= {nome + ABAFADO: pasta / f"{nome}{ABAFADO}_v{VERSAO}.wav" for nome in ABAFAVEIS}
     for nome, f in SONS.items():
-        if not caminhos[nome].exists():
-            _salvar(caminhos[nome], f(np.random.default_rng(len(nome))))
+        abafado = caminhos.get(nome + ABAFADO)
+        if not caminhos[nome].exists() or (abafado is not None and not abafado.exists()):
+            som = f(np.random.default_rng(len(nome)))
+            if not caminhos[nome].exists():
+                _salvar(caminhos[nome], som)
+            if abafado is not None and not abafado.exists():
+                _salvar(abafado, abafar(som), np.abs(som).max())
     return caminhos

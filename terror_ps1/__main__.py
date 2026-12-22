@@ -24,6 +24,8 @@ from pathlib import Path
 from ouroboros.bootstrap.engine_config import EngineConfig
 
 import terror_ps1
+from terror_ps1 import registro as registro_mod
+from terror_ps1.cena import TerrorScene
 from terror_ps1.composition import build_game
 
 # a pasta data do PACOTE (nao deste arquivo): no .exe o __main__ fica fora do pacote, e
@@ -45,7 +47,8 @@ def main() -> int:
         pygame.display.set_icon(pygame.image.load(str(DADOS / "icone.png")))
     except Exception:  # noqa: BLE001 -- sem icone o jogo roda igual
         pass
-    game_loop = build_game(carregar_config())
+    registro = registro_mod.abrir()  # o registro por noite (sessao.jsonl, ao lado do progresso)
+    game_loop = build_game(carregar_config(), registro)
     try:  # grilos, passos, respiracao e coracao tocam juntos: mais canais que os 8 de fabrica
         import pygame
 
@@ -56,6 +59,9 @@ def main() -> int:
     try:
         game_loop.run()
     finally:
+        if isinstance(game_loop.current_scene, TerrorScene):  # fechou o jogo no meio de uma noite
+            game_loop.current_scene.registrar_fim("fechou")
+        registro.close()
         game_loop.renderer.shutdown()
     return 0
 
