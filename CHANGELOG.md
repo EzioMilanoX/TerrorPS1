@@ -26,6 +26,18 @@
   erro no fim, e o jogo sai com código 1. Antes o `.exe` (sem console) fechava calado. Só erro de
   vídeo vira aviso (`aviso_video.falha_de_video`: ModernGL faltando, erro da ModernGL ou erro do
   SDL falando de GL/contexto); qualquer outro erro sobe como antes.
+- **Céu em gradiente** (`Ceu3D` da engine 0.7.0) no lugar do fundo liso da névoa: tirado da
+  `nevoa` de cada mapa (`cena.cores_do_ceu`, sem cores escritas à mão), o horizonte um pouco mais
+  claro e azulado e o alto mais escuro, então a copa das árvores, os telhados e os postes recortam
+  contra o horizonte em vez de sumir na névoa. Segue o que a névoa já fazia: escurece com a lua se
+  pondo, achata com a chuva, abre no amanhecer, fica vermelho no pesadelo (o espelho não muda nada).
+  Sutil: a noite continua escura. Os números ficam juntos no topo de `cena.py` (`CEU_*`);
+  `Mapa.ceu = (horizonte, alto)` troca os ganhos num mapa só. Nova opção **Céu** (0 = o fundo liso
+  de antes). O `Ceu3D` é reaproveitado enquanto a cor não muda (arredondada abaixo do que os 5 bits
+  mostram); só a lua se pondo, a chuva e o amanhecer montam outro.
+
+### Depende de
+- OuroborosEngine 0.7.0 (`IRenderer3D.definir_ceu`, `Ceu3D`).
 
 ## 0.4.0 (2026-11-26)
 

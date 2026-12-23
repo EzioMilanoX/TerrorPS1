@@ -144,6 +144,8 @@ class Mapa:
     agua: Callable[[float, float], int] | None = None  # 0 seco, 1 raso, 2 fundo
     nevoa: tuple[float, float, float] = (17 / 255, 18 / 255, 25 / 255)
     neblina_longe: float = 24.0
+    # o ceu: (horizonte, alto), ganhos sobre a `nevoa` (1, 1 = liso); None = `cena.CEU_HORIZONTE`/`CEU_ALTO`
+    ceu: tuple[float, float] | None = None
     mundo: MundoColisao3D | None = field(default=None, repr=False, compare=False)  # `montar_colisao`
 
     def montar_colisao(self) -> None:

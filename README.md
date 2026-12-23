@@ -56,7 +56,7 @@ Quer saber tudo antes de entrar? Leia o [diário de quem sobreviveu](docs/diario
 
 ## Jogar
 
-O jogo abre num menu: **Continuar** retoma a campanha na noite em que você parou (o progresso fica salvo em `%APPDATA%\TerrorPS1`), **Nova campanha** começa da primeira noite, **Opções** acerta brilho, volume, mouse, a força da fita VHS e do tremor (para quem passa mal) e a tela cheia. Na noite, ESC volta ao menu (quase sempre).
+O jogo abre num menu: **Continuar** retoma a campanha na noite em que você parou (o progresso fica salvo em `%APPDATA%\TerrorPS1`), **Nova campanha** começa da primeira noite, **Opções** acerta brilho, volume, mouse, a força da fita VHS e do tremor (para quem passa mal), o céu (zero deixa o fundo liso) e a tela cheia. Na noite, ESC volta ao menu (quase sempre).
 
 Baixe o `TerrorPS1-windows.zip` da página de [Releases](https://github.com/EzioMilanoX/TerrorPS1/releases), extraia e abra `TerrorPS1/TerrorPS1.exe`. Precisa de uma placa de vídeo com OpenGL 3.3 (qualquer integrada recente serve). Se a placa ou o driver não abrir o OpenGL, o jogo mostra uma mensagem dizendo isso (e o que tentar) em vez de fechar sozinho.
 

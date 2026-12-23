@@ -27,6 +27,7 @@ from ouroboros.interfaces.malhas3d import Malha, juntar
 from ouroboros.interfaces.renderer import IRenderer
 from ouroboros.interfaces.renderer3d import (
     COR_AFIM,
+    Ceu3D,
     Estilo3D,
     Iluminacao3D,
     Luz3D,
@@ -41,6 +42,17 @@ NEVOA = (17 / 255, 18 / 255, 25 / 255)  # cinza-azulado: os troncos escuros reco
 ESTILO_PS1 = Estilo3D(resolucao=(320, 180), tremor=True, modo_cor=COR_AFIM, fundo=NEVOA, neblina_cor=NEVOA,
                       neblina=(3.0, 24.0), bits_cor=5, pontilhado=True, grao=0.035, vinheta=0.8)
 LUA = Luz3D("dir", (0.3, 0.8, -0.5), (0.07, 0.08, 0.13))
+# o ceu (`Ceu3D`, engine 0.7.0): um gradiente tirado da nevoa do quadro, sem cor escrita a mao por
+# mapa. O horizonte um pouco mais claro (e azulado), o alto mais escuro: a copa e os telhados
+# recortam contra ele. Sutil -- o terror continua escuro. Ganhos multiplicam a nevoa (1 = a nevoa
+# lisa de antes); `Mapa.ceu` = (horizonte, alto) troca os dois primeiros num mapa so.
+CEU_HORIZONTE = 1.35  # o horizonte = nevoa x isto
+CEU_AZUL = (-0.25, 0.0, 0.3)  # o tanto que o horizonte clareia, por canal: menos vermelho, mais azul
+CEU_ALTO = 0.4  # reto para cima = nevoa x isto (abaixo do horizonte o chao cobre: fica a nevoa)
+CEU_FAIXA = 0.1  # `Ceu3D.faixa_neblina`: em volta do horizonte, o ceu encosta na neblina (a mata some nela)
+CEU_LUA = (0.7, 0.5)  # a lua se pondo (escuridao 1): perde 70% do clarao do horizonte e 50% do alto
+CEU_CHUVA = 0.75  # chuva forte: o ceu fecha, o gradiente achata 75% para a nevoa
+CEU_ALVORADA = (1.25, 0.9)  # amanhecido: (horizonte, alto) -- o ceu inteiro abre, o horizonte na frente
 BRANCO = (230, 226, 218, 255)
 AJUDA = "mouse olha   WASD anda   SHIFT corre   CTRL/C agacha   R prende o ar   F lanterna   ESC sai"
 AJUDA_2 = "ESPACO usa (esconder, soltar, deixar)   V camera"
@@ -89,6 +101,23 @@ def _quebrar(texto: str, largura: int) -> list[str]:
             linha = ""
         linha = f"{linha} {palavra}".strip()
     return linhas + [linha]
+
+
+def cores_do_ceu(neb: tuple[float, float, float], *, noite: float = 0.0, chuva: float = 0.0, dia: float = 0.0,
+                 forca: float = 1.0, ganhos: tuple[float, float] | None = None):
+    """(baixo, horizonte, alto) do `Ceu3D` a partir da nevoa ja pronta do quadro (`neb`, que ja
+    traz o brilho das opcoes e o amanhecer). `noite`: `regras.escuridao` (a lua se pondo escurece);
+    `chuva`: 0..1 (fecha); `dia`: 0..1 (o amanhecer abre); `forca`: a opcao "Ceu" (0 = a nevoa
+    lisa); `ganhos`: `Mapa.ceu`. O espelho do pesadelo nao muda nada: o gradiente e simetrico."""
+    h, a = ganhos or (CEU_HORIZONTE, CEU_ALTO)
+    h, a = 1.0 + (h - 1.0) * (1.0 - CEU_LUA[0] * noite), a * (1.0 - CEU_LUA[1] * noite)
+    fecha = CEU_CHUVA * chuva
+    h, a = h + (1.0 - h) * fecha, a + (1.0 - a) * fecha
+    h, a = h + (CEU_ALVORADA[0] - h) * dia, a + (CEU_ALVORADA[1] - a) * dia
+    h, a = 1.0 + (h - 1.0) * forca, 1.0 + (a - 1.0) * forca
+    horizonte = tuple(min(1.0, c * (1.0 + (h - 1.0) * (1.0 + t))) for c, t in zip(neb, CEU_AZUL, strict=True))
+    alto = tuple(min(1.0, c * a) for c in neb)
+    return neb, horizonte, alto
 
 
 def _geometria(m: mapa.Mapa) -> Malha:
@@ -187,6 +216,7 @@ class TerrorScene(IScene):
         self._rng = random.Random(3)
         self._tela_cheia = self.opcoes.tela_cheia
         self._sacode_t = -99.0  # quando a luz pegou as costas do Fantoche
+        self._ceu: Ceu3D | None = None  # o ultimo ceu montado (reaproveitado enquanto a cor nao muda)
         self._noite_t0, self._registrada = 0.0, False
         self._registrar_inicio()
         self._venceu_em = 0.0
@@ -248,6 +278,8 @@ class TerrorScene(IScene):
         for malha_id in self._malhas:
             self.r3d.remover_malha(malha_id)
         self._malhas.clear()
+        self.r3d.definir_ceu(None)  # o fundo liso de volta para quem usar o 3D depois
+        self._ceu = None
         if self.audio is not None:
             self.audio.stop_track("zumbido")
         self.entrada.set_mouse_captured(False)
@@ -628,6 +660,7 @@ class TerrorScene(IScene):
         r.definir_estilo(dataclasses.replace(ESTILO_PS1, grao=0.035 + 0.16 * perto ** 2 * (1 - dia) * op.vhs, fundo=neb,
                                              neblina_cor=neb, neblina=neblina, vhs=vhs, espelhar=s.espelho,
                                              tremor=op.tremor > 0))
+        self._definir_ceu(r, neb, noite, s.chuva, dia)
         olhos = s.olhos()
         if sacode > 0 and op.tremor > 0:
             k = SACODE_FORCA * sacode * op.tremor
@@ -686,6 +719,23 @@ class TerrorScene(IScene):
         if foto:
             self._revelar_foto(r, renderer)
         self._hud(renderer)
+
+    def _definir_ceu(self, r, neb, noite: float, chuva: float, dia: float) -> None:
+        """O ceu do quadro (`cores_do_ceu`), seguindo a mesma nevoa do estilo. O `Ceu3D` e imutavel:
+        so monta outro quando a cor muda de verdade (arredondada a 1/1024, abaixo do que os 5 bits
+        mostram) -- a lua se pondo e a chuva andam devagar; no resto, o mesmo objeto. Opcao "Ceu" em
+        0: sem ceu (o fundo liso da nevoa, como antes)."""
+        forca = self.opcoes.ceu
+        if forca <= 0:
+            self._ceu = None
+            r.definir_ceu(None)
+            return
+        cores = tuple(tuple(round(c * 1024) / 1024 for c in cor)
+                      for cor in cores_do_ceu(neb, noite=noite, chuva=chuva, dia=dia, forca=forca, ganhos=self.mapa.ceu))
+        c = self._ceu
+        if c is None or cores != (c.baixo, c.horizonte, c.alto):
+            self._ceu = Ceu3D(*cores, faixa_neblina=CEU_FAIXA)
+        r.definir_ceu(self._ceu)
 
     def _revelar(self, r, olhos, olhar) -> None:
         """So na foto: o que a floresta esconde. Cada foto sorteia onde a crianca esta (perto,

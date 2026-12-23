@@ -192,6 +192,20 @@ furos sorteados com semente fixa). "o caderno de antes" volta.
   O volume é multiplicador do jogo (as categorias da engine saíram na v0.6.0 e ainda não são usadas); o
   brilho escala luzes, céu, chão e neblina.
 
+## Céu em gradiente (2026-12-23, não lançado)
+- **Precisa da engine 0.7.0** (`Ceu3D`, `IRenderer3D.definir_ceu`): a cena importa `Ceu3D`.
+- O fundo não é mais a névoa chapada: `cena._definir_ceu` (em `render`, logo depois do estilo) pede
+  um `Ceu3D` com as cores de `cena.cores_do_ceu(neb, noite=, chuva=, dia=, forca=, ganhos=)`, tirado
+  da `neb` do quadro (a mesma de `fundo`/`neblina_cor`, que já traz brilho e amanhecer). Baixo = a
+  névoa (o chão cobre); horizonte = névoa × `CEU_HORIZONTE` puxado para o azul (`CEU_AZUL`); alto =
+  névoa × `CEU_ALTO`. Lua se pondo (`CEU_LUA`), chuva (`CEU_CHUVA`) e amanhecer (`CEU_ALVORADA`)
+  mexem nos ganhos. Tudo no topo de `cena.py` (`CEU_*`); calibrar só quando o Enzo pedir.
+- `Mapa.ceu = (horizonte, alto)` sobrescreve os dois ganhos num mapa; `(1, 1)` = liso.
+- Opção `Opcoes.ceu` (0..1, "Ceu" no menu): 0 = `definir_ceu(None)`, o fundo liso de antes.
+  `liberar()` desliga o céu.
+- O `Ceu3D` é imutável e reaproveitado (`self._ceu`) enquanto as cores, arredondadas a 1/1024, não
+  mudam. Regra de design de sempre vale para o céu: a névoa (e o horizonte) mais clara que os troncos.
+
 ## Próximos passos
 - Calibrar (só quando o Enzo pedir): raios de som, tensão, frequência das mentiras.
 - Ideias que ficaram de fora da v0.2: ser pego custa um amuleto (em vez de recomeçar) e o
